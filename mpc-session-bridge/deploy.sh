@@ -1,80 +1,81 @@
 #!/usr/bin/env bash
-# Sign + deploy an MPC controller script (.ini/.lua pair) to a Live III over SSH.
+# Install an MPC controller script (.ini/.lua pair) on a standalone MPC (MPC OS 3.11+) over SSH.
 #
 # What it does:
-#   1. Computes the Akai controller-script checksum over the .lua:
-#          sha256( <raw .lua bytes> + "a36d63a8-9cba-6246-9ef1-d573331c5419" )
-#      (salt recovered from /usr/bin/MPC, 2026-11-12 — verified vs Akai's own scripts)
-#   2. Writes that checksum into the .ini's `checksum=` line (in place).
-#   3. Pushes the .ini + .lua into the device's RAM overlay staging dir /tmp/devices-akai.
-#   4. Ensures the bind-mount of that dir over /usr/share/Akai/SME0/Devices/Akai is live
-#      (re-creates staging + mount if a reboot cleared it).
-#   5. Restarts the MPC app so it rescans scripts at startup — UNLESS --no-restart.
+#   1. Syntax-checks the .lua with luac 5.4, when one is on the PATH.
+#   2. Copies the pair into the official user script folder on internal storage,
+#      "<internal storage>/MPC Documents/Devices/Akai", and verifies the copy.
+#   3. Warns about a second script of the same name (MPC loads only one of them, in no defined
+#      order) and when the Unverified Controller Scripts enhancement looks switched off.
 #
-# Everything on the device is RAM-only and clears on reboot. The rootfs is never written.
+# No checksum is needed: MPC 3.11 ignores it while that enhancement is on. The install survives
+# reboots; the read-only rootfs is not touched. (MPC 3.10.x needs the signed, RAM-overlay
+# version of this script: see git commit afd09a9.)
 #
-# Prereqs on the device (once per boot): developer-mode SSH on
-#   (Prefs > Info: tap version x3, serial x2, firmware x1), root login, no password.
-# After each restart you must manually put the APC64 into its DAW/control mode and
-# re-enable Control for its DAW port in Prefs > MIDI.
+# Prereqs on the device: developer-mode SSH on (Prefs > Info: tap version x3, serial x2,
+# firmware x1), root login, no password.
+#
+# To load the new version: Prefs > Enhancements, switch UNVERIFIED CONTROLLER SCRIPTS off and on.
+# The open project is kept.
 #
 # Usage:
-#   ./deploy.sh                       # sign+deploy apc64Session, then restart acvs
-#   ./deploy.sh --no-restart          # sign+deploy only; print the restart command
+#   ./deploy.sh                       # install apc64Session
+#   ./deploy.sh --restart             # ... then restart the MPC app (drops the open project!)
 #   ./deploy.sh --name foo --ip 1.2.3.4
 #
 set -euo pipefail
 
 NAME="apc64Session"
 IP="192.168.50.158"
-RESTART=1
-SALT='a36d63a8-9cba-6246-9ef1-d573331c5419'
-DEVDIR="/tmp/devices-akai"
-AKAIDIR="/usr/share/Akai/SME0/Devices/Akai"
+RESTART=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --name) NAME="$2"; shift 2;;
     --ip)   IP="$2"; shift 2;;
-    --no-restart) RESTART=0; shift;;
+    --restart) RESTART=1; shift;;
     *) echo "unknown arg: $1" >&2; exit 2;;
   esac
 done
+[[ "$NAME" =~ ^[A-Za-z][A-Za-z0-9_]*$ ]] || { echo "bad script name: $NAME" >&2; exit 2; }
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LUA="$DIR/$NAME.lua"
 INI="$DIR/$NAME.ini"
 [ -f "$LUA" ] && [ -f "$INI" ] || { echo "missing $LUA or $INI" >&2; exit 1; }
-SSH="ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new root@$IP"
 
-# 1+2. sign: compute checksum and write into the .ini
-CK="$(python3 - "$LUA" "$SALT" <<'PY'
-import hashlib, sys
-lua, salt = sys.argv[1], sys.argv[2].encode()
-print(hashlib.sha256(open(lua, "rb").read() + salt).hexdigest())
-PY
-)"
-echo "checksum: $CK"
-# portable in-place edit of the checksum= line
-python3 - "$INI" "$CK" <<'PY'
-import re, sys
-ini, ck = sys.argv[1], sys.argv[2]
-t = open(ini).read()
-t = re.sub(r'(?m)^checksum=.*$', 'checksum=' + ck, t)
-open(ini, "w").write(t)
-PY
+remote() { ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new "root@$IP" "$@"; }
 
-# 3+4. ensure overlay exists, then push the signed pair into it
-$SSH "mkdir -p $DEVDIR && { grep -q '$AKAIDIR' /proc/mounts || { cp -a '$AKAIDIR/.' $DEVDIR/ && mount --bind $DEVDIR '$AKAIDIR'; }; }"
-tar cf - -C "$DIR" "$NAME.ini" "$NAME.lua" | \
-  $SSH "tar xf - -C $DEVDIR && chown root:root $DEVDIR/$NAME.* && chmod 644 $DEVDIR/$NAME.*"
-echo "deployed $NAME to $IP:$DEVDIR (overlay live)"
+# 1. syntax check
+LUAC="$(command -v luac5.4 || true)"
+if [ -n "$LUAC" ]; then "$LUAC" -p "$LUA"; else echo "note: no luac5.4 here, syntax check skipped"; fi
 
-# 5. restart so the app rescans (drops the open project — save first)
+# 2. install: where internal storage is mounted depends on the model
+DOCS="$(remote 'for d in /nvme /data/UserData /storage /sdcard /data; do
+  for p in MPC Force; do [ -d "$d/$p Documents" ] && { echo "$d/$p Documents"; exit 0; }; done
+done; exit 0')"
+[ -n "$DOCS" ] || { echo "no 'MPC Documents' folder found on $IP" >&2; exit 1; }
+DEST="$DOCS/Devices/Akai"
+remote "mkdir -p '$DEST'"
+for f in "$NAME.lua" "$NAME.ini"; do
+  remote "cat > '$DEST/$f.new' && mv '$DEST/$f.new' '$DEST/$f'" < "$DIR/$f"
+  want="$(sha256sum < "$DIR/$f" | cut -d' ' -f1)"
+  got="$(remote "sha256sum < '$DEST/$f'" | cut -d' ' -f1)"
+  [ "$want" = "$got" ] || { echo "copy of $f does not match" >&2; exit 1; }
+done
+remote sync
+echo "installed $NAME in $IP:$DEST"
+
+# 3. checks
+OTHER="$(remote "find '$DOCS/Devices' -name '$NAME.lua' ! -path '$DEST/$NAME.lua'")"
+[ -z "$OTHER" ] || printf 'WARNING: another %s exists; remove it, or MPC may load that one:\n%s\n' "$NAME" "$OTHER"
+if ! remote "grep -q 'UnverifiedControllerScripts\" val=\"1\"' /data/Settings/MPC/MPC.settings"; then
+  echo "NOTE: the Unverified Controller Scripts enhancement looks off (the saved setting can lag)."
+fi
+
 if [ "$RESTART" = 1 ]; then
-  echo "restarting MPC app (acvs) — the open project is dropped..."
-  $SSH "systemctl restart acvs"
-  echo "done. Re-enter DAW mode on the APC + re-enable Control for its DAW port."
+  echo "restarting the MPC app (acvs): the open project is dropped..."
+  remote "systemctl restart acvs"
 else
-  echo "skip restart. To apply: $SSH 'systemctl restart acvs'"
+  echo "to load it: Prefs > Enhancements > UNVERIFIED CONTROLLER SCRIPTS off, then on."
 fi

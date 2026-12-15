@@ -1,7 +1,8 @@
 # MPC Session Bridge — APC64 → MPC Clip Matrix, standalone
 
 A drop-in **MPC controller script** that turns an **Akai APC64** into a full Ableton-style **Session View**
-for the **MPC's Clip Matrix**, running *on the MPC itself* — no computer, on **stock MPC OS 3.10.1**.
+for the **MPC's Clip Matrix**, running *on the MPC itself* — no computer, on **stock MPC OS 3.11**
+or later, through its official (experimental) controller-script support.
 
 Launch clips and scenes from the 8×8 grid with true-colour LED feedback, select tracks, mute/solo/record-arm,
 stop clips, stop-all, and scroll the clip window with the arrows — the clip matrix aperture is driven directly
@@ -16,6 +17,9 @@ from the pad surface.
 ---
 
 ## Status
+
+Verified live on MPC OS 3.10.1. On 3.11 the same, unchanged script is installed the official way, but a live run
+with the APC64 is still to be done.
 
 | Feature | State |
 |---|---|
@@ -32,8 +36,8 @@ from the pad surface.
 | **Channel strip / 8 faders** | ❌ **impossible on stock** — see [Limitations](#limitations-the-faders) |
 | MPC-view-follows-APC (bidirectional sync) | ⏳ parked (one-way today: APC drives) |
 
-Everything here is **runtime-only and reboot-reversible** — it lives in a RAM overlay, the MPC's read-only
-rootfs is never written, and a reboot clears it.
+The script lives in the MPC's own user script folder, so it survives reboots; the read-only rootfs is never
+written. To undo it, switch the enhancement off or delete the two files.
 
 ---
 
@@ -78,41 +82,44 @@ colour: press **Quantize** to show the swatch, tap the pad you want, read `veloc
 
 ## Deploy
 
-### Prerequisites (once per boot, on the MPC)
+### Prerequisites (on the MPC, once)
 
-1. **Developer-mode SSH:** Preferences → Info → tap *version* ×3, *serial* ×2, *firmware* ×1. Root login, no
-   password.
-2. The APC64 connected by USB and manually switched into its **DAW / MPC (Session)** mode.
-3. In the MPC: Preferences → MIDI, enable **Control** for the APC64 DAW port. (This persists across restarts.)
+1. **MPC OS 3.11 or later** (Preferences → Info).
+2. **Preferences → Enhancements:** turn on *Enable Enhancements*, then *Unverified Controller Scripts*. This
+   loads **every** script in the user script folder, not only this one.
+3. The APC64 connected by USB and manually switched into its **DAW / MPC (Session)** mode.
+4. Preferences → MIDI: enable **Control** for the APC64 DAW port. (This persists across restarts.)
 
-### Sign + push
+### Install
+
+Copy `apc64Session.ini` and `apc64Session.lua` together into `MPC Documents/Devices/Akai/` on the MPC's
+internal drive. Any subfolder of `Devices` works, but keep only one copy: with two scripts of the same name,
+which one loads is undefined.
+
+Or over SSH (developer mode: Preferences → Info, tap *version* ×3, *serial* ×2, *firmware* ×1; root login, no
+password):
 
 ```sh
-./deploy.sh                      # sign, deploy, restart the MPC app
-./deploy.sh --no-restart         # sign + deploy only
+./deploy.sh                      # install
 ./deploy.sh --ip 192.168.x.y     # target a different unit (default is in the script)
+./deploy.sh --restart            # install, then restart the MPC app (drops the open project)
 ```
 
-`deploy.sh`:
+To load a changed script, switch *Unverified Controller Scripts* off and back on. No restart is needed and
+the open project stays.
 
-1. **Signs** the `.lua` (see below) and writes the checksum into `apc64Session.ini`.
-2. Pushes the `.ini` + `.lua` into a RAM staging dir on the device (`/tmp/devices-akai`).
-3. **Bind-mounts** that dir over `/usr/share/Akai/SME0/Devices/Akai` (re-creating it if a reboot cleared it),
-   so the stock read-only rootfs is never modified.
-4. Restarts the MPC app (`systemctl restart acvs`) so it re-scans scripts — **this drops the open project,
-   so save first**. After the restart, re-enter DAW mode on the APC.
+### MPC OS 3.10.x
 
-### The signature
+3.10 had no such switch and only loaded scripts carrying a checksum. The signing, RAM-overlay version of
+`deploy.sh` that did this is in git history at commit
+[`afd09a9`](https://github.com/esazhin/apc64-control/tree/afd09a9/mpc-session-bridge). From 3.11 the checksum is neither needed nor
+checked while the enhancement is on.
 
-The MPC validates each controller script against a checksum in its `.ini`. The algorithm (recovered from the
-MPC binary, verified against Akai's own `mpkMini*` scripts):
+### Official documentation
 
-```
-checksum = SHA-256( <raw .lua bytes>  +  "a36d63a8-9cba-6246-9ef1-d573331c5419" )
-```
-
-The salt is a fixed string embedded in `/usr/bin/MPC`. `deploy.sh` computes and inserts it automatically; you
-only need it if you sign by hand.
+Akai now documents the scripting interface in
+[inmusic-software/mpc-sdk](https://github.com/inmusic-software/mpc-sdk/tree/main/features/code/midi-controller-scripts):
+guide, full API reference, and a static checker for `.ini`/`.lua` pairs.
 
 ---
 
@@ -141,7 +148,7 @@ The 8 touch-faders **cannot** drive the MPC on a stock unit, and this is now pro
   convention for faders.
 - The MPC can't receive pitch-bend **two independent ways**: the Lua controller API exposes only
   `HandleMIDINoteOn/NoteOff/CC/Sysex/Timer` (no pitch-bend handler, and the mapping registrar routes only
-  notes + CCs), **and** the native MIDI-Learn source types are only Toggle/Momentary/Fixed-button, Note,
+  notes + CCs; Akai's 3.11 documentation states that pitch bend cannot be mapped to a script), **and** the native MIDI-Learn source types are only Toggle/Momentary/Fixed-button, Note,
   Abs-CC and Rel-CC — no pitch-bend.
 - Akai's own `mpkMini*` scripts confirm the pattern: pitch-bend is routed to the **sound engine** (to bend a
   note's pitch), never to a controller script. CC goes to scripts; pitch-bend does not.
@@ -168,7 +175,7 @@ implemented yet.
 | File | What |
 |---|---|
 | `apc64Session.lua` | the controller script (~530 lines) |
-| `apc64Session.ini` | device/port manifest + checksum (rewritten by `deploy.sh` at sign time) |
-| `deploy.sh` | sign + push + bind-mount + restart |
+| `apc64Session.ini` | device/port manifest |
+| `deploy.sh` | install over SSH, with checks |
 
 Tested on an MPC Live III (Gen2, aarch64) running stock MPC OS 3.10.1 with an APC64 over USB.
