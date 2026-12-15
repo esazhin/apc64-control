@@ -48,7 +48,8 @@ A page on your home network shows a live replica of the whole unit with every co
 
 A second, host-free path lives in [`mpc-session-bridge/`](mpc-session-bridge/): a drop-in **MPC controller
 script** that turns the APC64 into an Ableton-style **Session View for the MPC's Clip Matrix** — running on the
-MPC itself, no computer, on stock MPC OS 3.11 or later. Clip/scene launch, track select, mute/solo/record-arm,
+MPC itself, no computer, on stock MPC OS 3.11 or later, with **Unverified Controller Scripts**
+switched on in the MPC's Preferences → Enhancements. Clip/scene launch, track select, mute/solo/record-arm,
 grid-scroll and true-colour LEDs all work; the 8 faders don't (they emit pitch-bend the MPC script layer can't
 receive — see that folder's README). Uses the same DAW-mode protocol this project documents.
 

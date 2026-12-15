@@ -4,6 +4,9 @@ A drop-in **MPC controller script** that turns an **Akai APC64** into a full Abl
 for the **MPC's Clip Matrix**, running *on the MPC itself* — no computer, on **stock MPC OS 3.11**
 or later, through its official (experimental) controller-script support.
 
+> **Required:** on the MPC, go to **Preferences → Enhancements** and turn on **Enable Enhancements**, then
+> **Unverified Controller Scripts**. With that switch off the MPC skips this script, without any message.
+
 Launch clips and scenes from the 8×8 grid with true-colour LED feedback, select tracks, mute/solo/record-arm,
 stop clips, stop-all, and scroll the clip window with the arrows — the clip matrix aperture is driven directly
 from the pad surface.
